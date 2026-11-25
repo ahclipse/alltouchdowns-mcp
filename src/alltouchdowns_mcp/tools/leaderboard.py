@@ -21,11 +21,12 @@ MAX_LIMIT = 50
 # group is left out and reported as a count instead.
 MAX_ROWS = 100
 
-# Which count the ranking uses, as (column, description), per season_type.
+# Which count the ranking uses, as (column, description), per season_type. `{what}` is
+# "touchdowns", or "touchdowns of type 'rushing'" when the caller asked for one type.
 _METRICS: dict[SeasonType, tuple[str, str]] = {
-    "regular": ("regular_season", "regular-season touchdowns"),
-    "postseason": ("postseason", "postseason touchdowns"),
-    "all": ("total", "regular-season and postseason touchdowns combined"),
+    "regular": ("regular_season", "regular-season {what}"),
+    "postseason": ("postseason", "postseason {what}"),
+    "all": ("total", "regular-season and postseason {what} combined"),
 }
 
 # RANK() gives tied players the same rank, so `rank <= :limit` keeps the whole tied group at
@@ -103,7 +104,16 @@ def get_leaderboard(
         rows = rows[: len(rows) - len(tied)]
 
     # Say exactly what was added up. "Postseason touchdowns" alone could be read as one
-    # postseason when it is in fact every postseason since coverage began.
+    # postseason when it is in fact every postseason since coverage began. A type or a team
+    # narrows every count in the rows, not only the one ranked on, so both are named here: a
+    # row of a rushing leaderboard that shows 9 means 9 rushing touchdowns.
+    # The type is quoted because one of them is the word "other". A team is named as it was
+    # in the season asked for; over several seasons, by every city the franchise played in.
+    what = "touchdowns" if td_type is None else f"touchdowns of type '{td_type}'"
+    counted = description.format(what=what)
+    if franchise is not None and applied.team is not None:
+        in_season = db.teams.label_in(franchise, season) if season is not None else None
+        counted += f" for {in_season or ' / '.join(applied.team.names)}"
     if season is not None:
         span = f"in the {season} season"
     elif per_season:
@@ -112,7 +122,7 @@ def get_leaderboard(
         span = f"added up over seasons {db.coverage.describe()}"
 
     return LeaderboardResult(
-        ranked_by=f"{description} {span}",
+        ranked_by=f"{counted} {span}",
         rows=[
             LeaderboardRow(
                 rank=rank,

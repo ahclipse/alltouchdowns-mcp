@@ -315,7 +315,7 @@ _SAME_EXPERIMENT = ("model", "effort", "cases", "cases_hash", "trials_per_case")
 
 
 def make_baseline(summaries: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Set the pass mark from measured runs of the current code, not from a round number.
+    """Set the pass mark from measured runs, not from a round number.
 
     The gate sits below the baseline mean by the larger of twice the run-to-run spread and the
     noise floor for this many trials. A later run below the gate is unlikely to be chance.

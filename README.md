@@ -2,7 +2,7 @@
 
 A free, public, read-only [Model Context Protocol](https://modelcontextprotocol.io) server that answers questions about every NFL touchdown since 1999. It is the data behind [alltouchdowns.com](https://alltouchdowns.com), made available to AI assistants.
 
-> **Status: not deployed yet.** The server, its tests and the eval suite are complete and run locally. The public endpoint, the sign-in tier and the published eval scores are still to come.
+> **Status: not deployed yet.** The server, its tests and the eval suite are complete and run locally, and the first eval scores are [below](#scores). The public endpoint and the sign-in tier are still to come.
 
 Ask an assistant connected to it things like:
 
@@ -60,7 +60,7 @@ The eval suite lives in [`evals/`](evals). An agent (a Claude model) gets the se
 - **The headline is "correct and grounded"**: the answer is right, and it came from a tool result rather than the model's memory. Where a question picks players by an attribute, such as which scorers are quarterbacks, a tool must have shown that attribute for each player named.
 - **Plumbing failures are not scores, and cannot hide them.** A trial the harness could not complete (an API error, a timeout) is recorded separately, retried on the next run, and never counted as a wrong answer. A run counts as a measurement only if at least 98% of its planned trials were graded. A reply that was cut off or refused is the model's own, so it counts as wrong.
 - **The suite checks itself for free.** On every pull request, a scripted "oracle" agent must score 100% and a "null" agent 0% through the real runner, server and grader, and each case's scripted solution must reproduce its ground truth through the real tools. The answer is either read from one field of a result, or worked out from the results by a few lines of Python ([`evals/solutions.py`](evals/solutions.py)).
-- **The pass mark is measured, not chosen.** The gate is set from scored runs of the current code, below their mean by the larger of twice the run-to-run spread and the noise floor for that many trials.
+- **The pass mark is measured, not chosen.** The gate is set from scored runs, below their mean by the larger of twice the run-to-run spread and the noise floor for that many trials.
 
 In CI the suite runs against a committed two-season fixture (2007 and 2019), so every question is about those seasons. That limits what it can show: true career totals are not tested, and paging is tested only up to six pages.
 

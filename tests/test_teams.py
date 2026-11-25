@@ -65,6 +65,15 @@ def test_labels_show_the_city_of_the_era(db: Database) -> None:
     assert db.teams.team("STL").model_dump() == {"abbr": "STL", "name": "St. Louis"}
 
 
+def test_label_in_gives_the_city_of_one_season(db: Database) -> None:
+    """It takes any season, so the edges of an era are pinned here: the fixture's two seasons
+    fall inside every era, and the tools refuse a season the data does not cover."""
+    assert db.teams.label_in("LAC", 2016) == "San Diego"  # the last season there
+    assert db.teams.label_in("LAC", 2017) == "Los Angeles (LAC)"  # the first season counts
+    assert db.teams.label_in("HOU", 2002) == "Houston"
+    assert db.teams.label_in("HOU", 2001) is None  # no era of the franchise covers it
+
+
 def test_describe_lists_every_city_a_franchise_has_played_in(db: Database) -> None:
     assert db.teams.describe("LAC").names == ["San Diego", "Los Angeles (LAC)"]
     assert db.teams.describe("LA").names == ["St. Louis", "Los Angeles (LA)"]

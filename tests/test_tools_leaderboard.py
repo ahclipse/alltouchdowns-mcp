@@ -114,6 +114,59 @@ def test_without_a_season_the_result_says_the_seasons_were_added_together(db: Da
     assert result.rows[0].season is None
 
 
+def test_ranked_by_names_the_type_and_the_team_that_narrowed_the_counts(db: Database) -> None:
+    """A row of a rushing leaderboard that shows 7 means 7 rushing touchdowns, in both of its
+    counts. Without the type in `ranked_by`, only the echo under `filters` said so."""
+    playoffs = get_leaderboard(db, season=2019, td_type="rushing", season_type="postseason")
+    assert playoffs.ranked_by == "postseason touchdowns of type 'rushing' in the 2019 season"
+    watson = next(row for row in playoffs.rows if row.player.slug == "deshaun-watson")
+    everything = get_leaderboard(db, season=2019, season_type="postseason", limit=50)
+    in_all = next(row for row in everything.rows if row.player.slug == "deshaun-watson")
+    # He also caught a pass in the 2019 regular season: the rushing board leaves it out.
+    assert (watson.touchdowns.regular_season, in_all.touchdowns.regular_season) == (7, 8)
+
+    assert (
+        get_leaderboard(db, season=2019, team="Minnesota", td_type="receiving").ranked_by
+        == "regular-season touchdowns of type 'receiving' for Minnesota in the 2019 season"
+    )
+    # The type is quoted: unquoted, "of type other combined" reads as "the other types".
+    assert (
+        get_leaderboard(db, season=2019, team="KC", td_type="other", season_type="all").ranked_by
+        == "regular-season and postseason touchdowns of type 'other' combined "
+        "for Kansas City in the 2019 season"
+    )
+
+
+def test_ranked_by_names_a_team_as_it_was_in_the_season_asked_for(db: Database) -> None:
+    """The filter follows a franchise across its moves, but one season has one city, and the
+    rows carry no team: this sentence is the only place a client reads which."""
+    for team, season, name in (
+        ("LAC", 2007, "San Diego"),
+        ("San Diego", 2019, "Los Angeles (LAC)"),
+        ("LV", 2019, "Oakland"),  # the move came a season later
+        ("LA", 2007, "St. Louis"),
+        ("St Louis", 2019, "Los Angeles (LA)"),
+        ("NYG", 2019, "New York (NYG)"),
+    ):
+        result = get_leaderboard(db, season=season, team=team, limit=1)
+        assert result.ranked_by == f"regular-season touchdowns for {name} in the {season} season"
+
+
+def test_over_several_seasons_ranked_by_names_every_city_of_the_franchise(db: Database) -> None:
+    result = get_leaderboard(db, team="SD", limit=1)
+
+    assert result.filters.team is not None
+    assert result.filters.team.names == ["San Diego", "Los Angeles (LAC)"]
+    assert result.ranked_by == (
+        "regular-season touchdowns for San Diego / Los Angeles (LAC) "
+        "added up over seasons 2007 and 2019"
+    )
+    assert get_leaderboard(db, per_season=True, team="SD", td_type="rushing").ranked_by == (
+        "regular-season touchdowns of type 'rushing' for San Diego / Los Angeles (LAC) "
+        "in a single season"
+    )
+
+
 def test_per_season_ranks_single_seasons(db: Database) -> None:
     """ "Most touchdowns in one season" is a different question from "most in total"."""
     result = get_leaderboard(db, per_season=True, limit=2)

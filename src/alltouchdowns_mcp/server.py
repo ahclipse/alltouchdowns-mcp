@@ -232,7 +232,7 @@ def create_server(settings: Settings) -> MCPServer:
         cursor: OptionalCursor = None,
     ) -> ListGamesResult:
         """Finished games in one season, in the order they were played, with final scores and
-        touchdown counts."""
+        each game's touchdown count, both teams together."""
         with database() as db:
             return games.list_games(
                 db,
@@ -265,8 +265,9 @@ def create_server(settings: Settings) -> MCPServer:
         """Rank players by touchdowns scored.
 
         Ranks by regular-season touchdowns unless season_type says otherwise; `ranked_by` in
-        the result states exactly what was counted. Players tied at the last rank are all
-        included, so more rows than `limit` can come back. Passes thrown are not counted.
+        the result states exactly what was counted. With td_type or team, every count in the
+        rows is for that type or team only. Players tied at the last rank are all included,
+        so more rows than `limit` can come back. Passes thrown are not counted.
         """
         with database() as db:
             return leaderboard.get_leaderboard(

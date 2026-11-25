@@ -188,6 +188,37 @@ async def test_an_argument_the_tool_does_not_have_is_refused_not_ignored(
         assert unknown not in text.replace("player, ", "")  # the caller's name is not repeated
 
 
+async def test_a_client_is_told_that_a_game_s_touchdown_count_is_both_teams(client: Client) -> None:
+    """The count sits beside both teams' scores, and nothing else says whose it is."""
+    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+
+    assert "both teams together" in (tools["list_games"].description or "")
+    for name in ("list_games", "get_game"):
+        schema = json.dumps(tools[name].output_schema)
+        assert "Touchdowns recorded for the game, both teams together." in schema, name
+        # A game whose records are missing lists 0 beside a score that shows touchdowns.
+        assert "touchdowns_incomplete is true the records are missing and this is 0" in schema
+
+
+async def test_a_leaderboard_for_one_type_says_so_to_the_client(client: Client) -> None:
+    arguments = {"season": 2019, "td_type": "rushing", "team": "Kansas City", "limit": 1}
+    result = await client.call_tool("get_leaderboard", arguments)
+
+    assert result.structured_content is not None
+    assert result.structured_content["ranked_by"] == (
+        "regular-season touchdowns of type 'rushing' for Kansas City in the 2019 season"
+    )
+    tool = {t.name: t for t in (await client.list_tools()).tools}["get_leaderboard"]
+    described = " ".join((tool.description or "").split())  # the docstring is wrapped
+    assert "every count in the rows is for that type or team only" in described
+    # The field's own description must not claim more: a row always shows both parts of the
+    # season, whichever one the ranking used.
+    assert tool.output_schema is not None
+    field = " ".join(tool.output_schema["properties"]["ranked_by"]["description"].split())
+    assert "The type, team and seasons narrow every count in `rows`" in field
+    assert "each row still shows regular season and postseason separately" in field
+
+
 async def test_per_season_leaderboard_through_the_client(client: Client) -> None:
     result = await client.call_tool("get_leaderboard", {"per_season": True, "limit": 1})
 

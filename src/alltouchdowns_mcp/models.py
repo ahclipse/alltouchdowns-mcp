@@ -109,7 +109,10 @@ class Game(Model):
     date: str
     away: TeamScore
     home: TeamScore
-    touchdown_count: int
+    touchdown_count: int = Field(
+        description="Touchdowns recorded for the game, both teams together. When "
+        "touchdowns_incomplete is true the records are missing and this is 0."
+    )
     touchdowns_incomplete: bool = Field(
         description="True if the source is missing this game's touchdown records."
     )
@@ -229,7 +232,12 @@ class ListGamesResult(Model):
 
 
 class LeaderboardResult(Model):
-    ranked_by: str = Field(description="Which count the ranking uses.")
+    ranked_by: str = Field(
+        description="What the ranking counted: regular-season games, postseason games or "
+        "both, the touchdown type and team if one was given, and which seasons (or that "
+        "single seasons were ranked). The type, team and seasons narrow every count in "
+        "`rows`; each row still shows regular season and postseason separately."
+    )
     rows: list[LeaderboardRow]
     tie_omitted: TieOmitted | None = None
     filters: AppliedFilters

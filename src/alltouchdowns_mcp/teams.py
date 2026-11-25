@@ -21,6 +21,7 @@ class _Row:
     city: str
     label: str
     first_season: int
+    last_season: int | None = None  # None = still in use
 
 
 class Teams:
@@ -30,7 +31,7 @@ class Teams:
 
     @classmethod
     def load(cls, conn: sqlite3.Connection) -> Teams:
-        query = "SELECT abbr, franchise, city, label, first_season FROM teams"
+        query = "SELECT abbr, franchise, city, label, first_season, last_season FROM teams"
         return cls([_Row(*row) for row in conn.execute(query)])
 
     def team(self, abbr: str) -> Team:
@@ -65,6 +66,15 @@ class Teams:
             if row.franchise == franchise:
                 names.setdefault(row.city, row.label)
         return ResolvedTeam(franchise=franchise, names=list(names.values()))
+
+    def label_in(self, franchise: str, season: int) -> str | None:
+        """What a franchise was called in one season, or None if no era of it covers that
+        season. Where two abbreviations were in use at once, the one `describe` shows."""
+        for row in self._rows:  # oldest first, then by abbreviation
+            ended = row.last_season is not None and season > row.last_season
+            if row.franchise == franchise and row.first_season <= season and not ended:
+                return row.label
+        return None
 
 
 def _fold(text: str) -> str:

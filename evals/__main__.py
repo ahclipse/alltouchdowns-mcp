@@ -6,7 +6,7 @@ sign-in     free check that the API accepts our credentials and offers the model
 run         a real run against a model. This one costs money.
 report      rebuild the summary of a finished run
 share       copy a run without the model's own words (what CI uploads)
-baseline    set the pass mark from several runs of the current code
+baseline    set the pass mark from several runs
 gate        compare a run with the baseline
 """
 
