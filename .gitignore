@@ -29,11 +29,17 @@ docs/private/
 .envrc
 !.env.example
 
-# Keys, certificates and server configuration belong on the server only.
+# Keys, certificates and server configuration belong on the server only. The one exception
+# is deploy/server/Caddyfile, which names no host and is committed.
 *.pem
 *.key
 deploy/certs/
 deploy/Caddyfile
+deploy/server/certs/
+# The push key (it has no passphrase) and the file that pins the server host's key, which
+# holds that host's real address.
+push_key*
+*known_hosts*
 
 # Local tool settings
 .claude/

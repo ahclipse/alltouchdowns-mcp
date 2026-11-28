@@ -1,0 +1,107 @@
+# The proxy in front of the MCP server. It ends TLS and passes on only the requests the server
+# has a use for. Everything else is answered here and never reaches the server.
+#
+# Nothing in this file belongs to one host. The hostname comes from MCP_HOSTNAME in the
+# environment and the certificate from the directory mounted at /certs (see compose.yaml).
+# Caddy reads this file once, when the container starts.
+{
+	# No admin API. Nothing on this host changes the proxy while it runs, so the API would
+	# only be one more thing to protect. A new Caddyfile or certificate takes effect when the
+	# container is restarted.
+	admin off
+	# With no admin API there are no run-time changes to save.
+	persist_config off
+
+	# The certificate is supplied (see tls below), so the proxy must never ask a certificate
+	# authority for one. Nor does it redirect HTTP to HTTPS: no HTTP port is open.
+	auto_https off
+
+	# The container has no root user and no capabilities, so the proxy listens on a port that
+	# needs neither. The host publishes 443 to it.
+	https_port 8443
+
+	servers {
+		# HTTP/3 runs over UDP, and only TCP is published. Leaving it on would have the proxy
+		# advertise a way in that cannot work.
+		protocols h1 h2
+	}
+
+	# No access log: it would record caller addresses, which this project never logs. There is
+	# no log directive in the site below, and that is all it takes to have none.
+	#
+	# The two logs left out here are the ones that would let addresses in by another door.
+	# When a request fails with a 5xx, Caddy writes it to its error log in full, caller address
+	# and headers included, and the reverse proxy does the same when an answer breaks off half
+	# way. What remains is Caddy's own start-up, shutdown and warning messages.
+	log {
+		exclude http.log.error http.handlers.reverse_proxy
+	}
+}
+
+{$MCP_HOSTNAME} {
+	# The certificate and key the operator puts in the mounted directory. Naming them here is
+	# also what turns TLS on for this site.
+	tls /certs/origin.pem /certs/origin.key
+
+	encode zstd gzip
+
+	# A matcher holds only when every line in it holds, so each of these needs the method AND
+	# the path. The first two can never both hold for one request, which is what keeps the 405
+	# below from ever catching a POST, whatever order Caddy sorts the handle blocks into.
+	# Paths are compared exactly: /mcp/ and /mcp/anything are not /mcp.
+	@mcp_post {
+		method POST
+		path /mcp /auth/mcp
+	}
+	@mcp_other_method {
+		not method POST
+		path /mcp /auth/mcp
+	}
+	# The health check, and the two addresses where a client finds out how to sign in.
+	@read {
+		method GET HEAD OPTIONS
+		path /healthz /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/auth/mcp
+	}
+
+	# The two MCP endpoints. Both take POST and nothing else.
+	handle @mcp_post {
+		# A tool call is a few hundred bytes. 64KB here is 64,000 bytes, just under the
+		# server's own limit, so a larger request is refused here with 413 and the server
+		# never sees it.
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy mcp-server:8000 {
+			# While the server container restarts, a request waits up to five seconds for it
+			# rather than failing at once. Only a connection that could not be made is tried
+			# again, so no call is ever sent to the server twice.
+			lb_try_duration 5s
+			lb_try_interval 250ms
+			transport http {
+				# The server is on the same host: a connection that takes two seconds is not
+				# coming.
+				dial_timeout 2s
+				# A call that has not begun to answer after 15 seconds is given up on, so
+				# stuck requests cannot pile up in the proxy.
+				response_header_timeout 15s
+			}
+		}
+	}
+
+	# The server would refuse these itself. Answering here saves it the request, and tells
+	# the client which method to use.
+	handle @mcp_other_method {
+		header Allow POST
+		respond 405
+	}
+
+	handle @read {
+		reverse_proxy mcp-server:8000
+	}
+
+	# Everything else: every other path, and any method but GET, HEAD or OPTIONS on the three
+	# read-only ones. The server has nothing there, so the request stops here.
+	handle {
+		respond 404
+	}
+}

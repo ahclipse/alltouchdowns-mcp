@@ -45,7 +45,7 @@ All tools are read-only. Every tool result and every protocol error carries the 
 
 **Two endpoints instead of optional sign-in.** MCP clients only offer to sign in after a server answers 401. A single URL that also accepts anonymous calls would never trigger that, so the sign-in tier would be unreachable. Anonymous access and signed-in access therefore live at two URLs, with a higher rate limit on the second.
 
-**The database is replaced, never modified.** A daily export builds a new file, checks it, and swaps it in with an atomic rename. The server opens the file fresh for each call, so it needs no reload logic and a call in flight is never disturbed. One thing is read only at start-up: the season range quoted in the server's instructions. Every result reports the range actually loaded, and the instructions say to trust that one.
+**The database is replaced, never modified.** A daily export on the website's machine builds a new file and checks it. The file is then pushed to the server's own host, which checks it again and swaps it in with an atomic rename ([`deploy/README.md`](deploy/README.md) has the details). The server opens the file fresh for each call, so it needs no reload logic and a call in flight is never disturbed. One thing is read only at start-up: the season range quoted in the server's instructions. Every result reports the range actually loaded, and the instructions say to trust that one.
 
 **Recent games are held back until the source has caught up.** Play-by-play data can lag a finished game. A game from the last 7 days is published only once its touchdown records have arrived. A handful of early games whose records are missing upstream are flagged as incomplete rather than reported as having no touchdowns.
 
@@ -131,7 +131,7 @@ src/alltouchdowns_mcp/
   logs.py          what is logged, and what never is
 evals/             cases, ground truth, grader, runner, report
 tests/             unit tests, and a two-season fixture database
-deploy/            container configuration
+deploy/            exporter/ builds and pushes the database; server/ receives, checks and serves it
 ```
 
 ## Data and attribution

@@ -1,0 +1,78 @@
+# Runs the daily export job on the website's machine, and nothing else. The MCP server runs on
+# its own host (see ../server). This file starts no server, publishes no port and joins no
+# network, and its only service sits behind a profile, so `docker compose up -d` here starts
+# nothing.
+#
+# Nothing here names the website's volumes or paths: those come from a .env file that exists
+# only on this machine (see .env.example).
+#
+# The guiding rule is that this job must never be able to slow its neighbours down:
+#   - the lowest CPU priority (cpu_shares: 2), so under load everything else wins
+#   - hard ceilings on CPU, memory and process count
+#   - a read-only filesystem, no Linux capabilities and no network at all
+#   - the source data is mounted read-only
+#
+# The finished file is not served from here. export.sh sends it on to the server host.
+
+name: alltouchdowns-mcp-export
+
+services:
+  # One-shot: `docker compose run --rm export`, which is what export.sh does. Builds a new
+  # mcp.db from the website's current snapshot. Naming the service on the command line is what
+  # switches its profile on.
+  export:
+    image: ${MCP_IMAGE:?}:${MCP_IMAGE_TAG:?}
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    cpus: 0.5
+    cpu_shares: 2
+    mem_limit: 256m
+    memswap_limit: 256m
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    profiles: [job]
+    network_mode: none
+    command:
+      - python
+      - -m
+      - alltouchdowns_mcp.export
+      - --pointer-file=${SITE_POINTER_FILE:?}
+      - --source-template=${SITE_SNAPSHOT_TEMPLATE:?}
+      - --site-patterns=/site-patterns/patterns.ts
+      - --scratch=/scratch
+      - --out=/out/mcp.db
+    environment:
+      TZ: America/New_York
+    tmpfs:
+      # The full copy of the website's database lives here, in memory, for a few seconds.
+      # It never touches a disk and is gone when the container exits.
+      - /scratch:size=96m,uid=10001,gid=10001
+      - /tmp:size=16m
+    volumes:
+      - type: volume
+        source: site-data
+        target: /site-data
+        read_only: true
+        volume: { nocopy: true }
+      # A directory on the host, not a Docker volume, so that the push can read the finished
+      # file without being root. It must already exist and belong to uid 10001: the export
+      # writes mcp.db there, with its lock file and the previous copy beside it.
+      # create_host_path: false turns a mistyped path into an error. Without it Docker would
+      # quietly create the directory, owned by root, on a machine this project should leave
+      # as it found it.
+      - type: bind
+        source: ${EXPORT_OUT_DIR:?}
+        target: /out
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${SITE_PATTERNS_FILE:?}
+        target: /site-patterns/patterns.ts
+        read_only: true
+        bind: { create_host_path: false }
+
+volumes:
+  site-data: { external: true, name: "${SITE_DATA_VOLUME:?}" }

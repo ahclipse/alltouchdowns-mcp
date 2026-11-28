@@ -5,7 +5,14 @@ name: Image
 on:
   push:
     branches: [main]
-    paths: ["src/**", "uv.lock", "pyproject.toml", "Dockerfile", ".github/workflows/image.yml"]
+    paths:
+      - "src/**"
+      - "uv.lock"
+      - "pyproject.toml"
+      - "Dockerfile"
+      - ".github/workflows/image.yml"
+      # The compose file and Caddyfile the server host runs are tried against the image below.
+      - "deploy/server/**"
   workflow_dispatch:
 
 permissions:
@@ -60,6 +67,99 @@ jobs:
       - name: Container log
         if: always()
         run: docker logs smoke || true
+
+      # The same image again, this time started by the compose file the server host uses. Its
+      # health check runs inside the container and relies on what the image holds (bash, built
+      # with /dev/tcp), so it has to pass here, in the real image, before anything is pushed.
+      - name: Compose health check in the built image
+        working-directory: deploy/server
+        run: |
+          host="$RUNNER_TEMP/server-host"
+          mkdir -p "$host/data" "$host/certs"
+          cp "$GITHUB_WORKSPACE/tests/fixtures/seasons-2007-2019.db" "$host/data/mcp.db"
+          # Placeholder settings. The fixture was exported long ago, so nothing counts as stale.
+          cat > .env <<EOF
+          MCP_IMAGE=$IMAGE
+          MCP_IMAGE_TAG=sha-$GITHUB_SHA
+          MCP_DATA_DIR=$host/data
+          MCP_CERTS_DIR=$host/certs
+          MCP_HOSTNAME=mcp.example.com
+          ATD_ALLOWED_HOSTS=mcp.example.com,mcp.example.com:*
+          ATD_ALLOWED_ORIGINS=https://mcp.example.com
+          ATD_TRUST_PROXY_HEADER=on
+          ATD_STALE_AFTER_HOURS=1000000
+          EOF
+          # --wait returns when Docker reports the container healthy. Without the time limit,
+          # a check that can never pass would hold this step for many minutes before Docker
+          # called the container unhealthy.
+          docker compose up --detach --wait --wait-timeout 120 mcp-server
+
+      # Then the proxy in front of it, run as the compose file runs it, and the Caddyfile's
+      # rules tried one by one with real requests.
+      - name: Requests through the proxy
+        working-directory: deploy/server
+        run: |
+          certs="$RUNNER_TEMP/server-host/certs"
+          openssl req -x509 -newkey rsa:2048 -noenc -days 1 \
+            -subj /CN=mcp.example.com -addext subjectAltName=DNS:mcp.example.com \
+            -keyout "$certs/origin.key" -out "$certs/origin.pem"
+          # openssl writes the key for its owner alone, and the proxy runs as another user.
+          chmod 0644 "$certs/origin.key" "$certs/origin.pem"
+          docker compose up --detach --wait --wait-timeout 60 caddy
+
+          # Every request goes to the published port on this machine, under the example name.
+          ask() {
+            curl --silent --show-error --max-time 20 --cacert "$certs/origin.pem" \
+              --resolve mcp.example.com:443:127.0.0.1 "$@"
+          }
+          status() { ask --output /dev/null --write-out '%{http_code}' "$@"; }
+          call='{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+          json=(--header 'Content-Type: application/json'
+            --header 'Accept: application/json, text/event-stream')
+
+          for attempt in $(seq 1 20); do
+            ask --fail https://mcp.example.com/healthz && break
+            sleep 1
+          done
+          ask --fail https://mcp.example.com/healthz
+          # A tool call gets through, and the server accepts the name the proxy passes on.
+          tools=$(ask --fail https://mcp.example.com/mcp "${json[@]}" --data "$call" |
+            jq '.result.tools | length')
+          test "$tools" = "6"
+          # Any other method on an MCP path is answered by the proxy: 405, and which to use.
+          test "$(status https://mcp.example.com/mcp)" = "405"
+          ask --output /dev/null --dump-header - https://mcp.example.com/mcp | tr -d '\r' |
+            grep --ignore-case --line-regexp 'allow: POST'
+          # So is everything the server has no use for: 404.
+          test "$(status https://mcp.example.com/)" = "404"
+          test "$(status https://mcp.example.com/mcp/)" = "404"
+          test "$(status --request POST https://mcp.example.com/healthz)" = "404"
+          # A body over the limit is refused before the server sees it.
+          large=$(head -c 70000 /dev/zero |
+            status https://mcp.example.com/mcp "${json[@]}" --data-binary @- || true)
+          test "$large" = "413"
+
+          # With the server stopped, a call fails in the proxy. That failure must leave
+          # nothing about the caller in the proxy's log.
+          docker compose stop mcp-server
+          failed=$(status https://mcp.example.com/mcp "${json[@]}" --data "$call")
+          test "$failed" = "502" || test "$failed" = "504"
+          if docker compose logs --no-color caddy | grep -E 'remote_ip|client_ip'; then
+            echo "::error::the proxy logged a caller address"
+            exit 1
+          fi
+      # Shown only when a step above failed: what the health check last saw, and both logs.
+      - name: Health check result and compose logs
+        if: failure()
+        working-directory: deploy/server
+        run: |
+          docker inspect --format '{{json .State.Health}}' \
+            "$(docker compose ps --all --quiet mcp-server)" | jq . || true
+          docker compose logs --no-color || true
+      - name: Stop the compose project
+        if: always()
+        working-directory: deploy/server
+        run: docker compose down --timeout 10 || true
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:

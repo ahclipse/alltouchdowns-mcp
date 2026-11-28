@@ -1,0 +1,130 @@
+# Runs the MCP server and the proxy in front of it, on a host of their own.
+#
+# The database is not built here. The website's machine builds it and pushes it over ssh, and
+# receive_export.py checks each file before the server sees it. This host holds no credential
+# for the website's machine, so nothing that runs here can fetch anything from there.
+#
+# Nothing here names a real host, path or address: those come from a .env file that exists
+# only on the server host (see .env.example).
+#
+# Both containers are held the same way:
+#   - a fixed unprivileged user, a read-only filesystem and no Linux capabilities
+#   - hard ceilings on CPU, memory and process count
+#   - everything mounted from the host is mounted read-only
+
+name: alltouchdowns-mcp
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  mcp-server:
+    image: ${MCP_IMAGE:?}:${MCP_IMAGE_TAG:?}
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    cpus: 0.75
+    mem_limit: 256m
+    memswap_limit: 256m
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      ATD_DB_PATH: /data/mcp.db
+      ATD_HOST: 0.0.0.0
+    # No port is published: only the proxy reaches the server, over the bridge network Compose
+    # makes for this project. Keep it that way. Do not move the server onto the host's
+    # loopback address or into the proxy's network namespace. Its per-caller rate limit
+    # believes the CF-Connecting-IP header only when the connection comes from a private
+    # address, which the proxy's address on this network is. On loopback, uvicorn trusts proxy
+    # headers and would first swap that address for the one in X-Forwarded-For; the header
+    # would then be ignored, and the limit would count the machines that relay the requests
+    # instead of the callers.
+    expose: ["8000"]
+    tmpfs: ["/tmp:size=16m"]
+    volumes:
+      # The directory, never the single file. A new database arrives by renaming a file over
+      # mcp.db, and a container that had only the file mounted would go on reading the old one.
+      # The directory must exist already: create_host_path: false turns a mistyped path into
+      # an error. Without it Docker would quietly create an empty directory owned by root.
+      - type: bind
+        source: ${MCP_DATA_DIR:?}
+        target: /data
+        read_only: true
+        bind: { create_host_path: false }
+    stop_grace_period: 10s
+    healthcheck:
+      # Asks /healthz for its status line through bash's own /dev/tcp, so the check starts no
+      # Python. Each new Python process costs about half a CPU-second here, because the image
+      # has no compiled standard library, and the check runs for as long as the container does.
+      # /healthz is not behind the allowed-hosts check, so the Host header can be anything.
+      # It answers 503 once the newest export is too old, so "unhealthy" can also mean that
+      # the pushes have stopped arriving. The doubled dollar sign is how a Compose file spells
+      # a single one.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8000
+          && printf 'GET /healthz HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n' >&3
+          && read -r -t 3 _ code _ <&3
+          && [ "$$code" = 200 ]
+      interval: 5m
+      timeout: 10s
+      # While the container is starting the check runs every 15 seconds, so a restart is
+      # reported healthy promptly despite the long interval.
+      start_period: 2m
+      start_interval: 15s
+      retries: 2
+    logging: *logging
+
+  # The only thing on this host that the internet reaches. It ends TLS with the certificate
+  # the operator supplies and passes on the few requests the Caddyfile lets through.
+  caddy:
+    # Pinned by tag and by digest, so a restart cannot pick up a different image under the
+    # same tag. Dependabot proposes the new pair when one is published.
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    # Left alone, the image runs as root. This user is the proxy's own: the server has another.
+    user: "10002:10002"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    cpus: 0.5
+    mem_limit: 128m
+    memswap_limit: 128m
+    restart: unless-stopped
+    depends_on: [mcp-server]
+    environment:
+      MCP_HOSTNAME: ${MCP_HOSTNAME:?}
+    ports:
+      # The proxy listens on 8443 inside the container, a port that needs no privilege to
+      # open. TCP only, so no HTTP/3, and no port 80: nothing here speaks plain HTTP.
+      # Docker opens a published port with firewall rules of its own, which ufw's rules do
+      # not cover. Limit who may reach it in the hosting provider's firewall instead.
+      - "443:8443/tcp"
+    tmpfs:
+      # Caddy keeps a little state of its own in these two. Nothing in them needs to outlive
+      # the container, and they belong to the user above so that it can write to them.
+      - /data:size=8m,uid=10002,gid=10002,mode=0700
+      - /config:size=8m,uid=10002,gid=10002,mode=0700
+    volumes:
+      - type: bind
+        source: ./Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind: { create_host_path: false }
+      # Holds origin.pem and origin.key, which the operator supplies. User 10002 has to be
+      # able to read both, and nobody else needs to read the key.
+      - type: bind
+        source: ${MCP_CERTS_DIR:?}
+        target: /certs
+        read_only: true
+        bind: { create_host_path: false }
+    # No access log: it would record caller addresses, which this project never logs. The
+    # Caddyfile also leaves out the two logs that write a failed request down in full. What
+    # reaches this log is Caddy's own start-up, shutdown and warning messages.
+    logging: *logging

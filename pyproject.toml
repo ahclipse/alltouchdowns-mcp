@@ -43,6 +43,6 @@ target-version = "py312"
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
 [tool.pyright]
-include = ["src", "tests", "evals"]
+include = ["src", "tests", "evals", "deploy"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"

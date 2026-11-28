@@ -35,8 +35,55 @@ jobs:
       - name: Name the failed tests
         if: failure()
         run: grep -E '^(FAILED|ERROR) ' pytest.log | head -n 10 | sed 's/^/::error::/' || true
+      # On the server host the receive script runs under the system's own Python and SQLite,
+      # not the ones uv installs. Its limits on memory and on what a file may hold depend on
+      # that SQLite, so the same tests run once more against /usr/bin/python3.
+      - name: Receive script, under the system's Python
+        env:
+          RECEIVE_EXPORT_PYTHON: /usr/bin/python3
+        run: |
+          /usr/bin/python3 -c 'import sqlite3, sys; print(sys.version, "SQLite", sqlite3.sqlite_version)'
+          uv run pytest -q tests/test_receive_export.py
       # Free checks of the eval suite itself: every case is well formed, its ground truth runs,
       # and its scripted solution reproduces that truth through the real tools.
       - run: uv run python -m evals preflight
       # The whole harness, with scripted stand-ins for the model: must score 100% and 0%.
       - run: uv run python -m evals selftest
+
+  # The files in deploy/. Nothing is deployed from here and no secret is used: the scripts are
+  # linted, both compose files are read with their example settings, and the proxy is run
+  # once to check its configuration.
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Shell scripts
+        run: shellcheck deploy/exporter/*.sh
+      # Compose refuses a file that uses a setting .env.example does not give a value for, so
+      # this also keeps each example complete.
+      - name: Exporter compose file
+        working-directory: deploy/exporter
+        run: docker compose --env-file .env.example config --quiet
+      # The server container takes its environment from a file named .env, and Compose refuses
+      # the compose file while that file is missing. Here the example stands in for it.
+      - run: cp deploy/server/.env.example deploy/server/.env
+      - name: Server compose file
+        working-directory: deploy/server
+        run: docker compose --env-file .env.example config --quiet
+      # Run through the compose file, so the image is the pinned one by construction, and the
+      # proxy has to start as it will on the server host: as its unprivileged user, with no
+      # capabilities, on a read-only filesystem.
+      - name: Caddyfile, checked by the proxy the compose file runs
+        working-directory: deploy/server
+        run: |
+          # Checking the Caddyfile loads the certificate it names, so make a throwaway one
+          # for the example hostname. ./certs is where .env.example points, and git ignores it.
+          mkdir certs
+          openssl req -x509 -newkey rsa:2048 -noenc -days 1 \
+            -subj /CN=mcp.example.com -addext subjectAltName=DNS:mcp.example.com \
+            -keyout certs/origin.key -out certs/origin.pem
+          # openssl writes the key for its owner alone, and the proxy runs as another user.
+          chmod 0644 certs/origin.key certs/origin.pem
+          docker compose --env-file .env.example run --rm --no-deps -T caddy \
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
