@@ -182,7 +182,7 @@ All three containers run as a fixed unprivileged user, on a read-only root files
 |---|---|---|---|
 | User | 10001 | 10001 | 10002 |
 | CPU | 0.5, at the lowest priority | 0.75 | 0.5 |
-| Memory, with no swap beyond it | 256 MB | 256 MB | 128 MB |
+| Memory, with no swap beyond it (see the note on swap below) | 256 MB | 256 MB | 128 MB |
 | Processes | 128 | 128 | 128 |
 | Network | None | The project's own bridge network. No published port. | The same network. Host port 443. |
 | Mounted from the host | The website's data and its banned-pattern file, both read-only. The output directory, writable. | The data directory, read-only. | The Caddyfile and the certificate directory, both read-only. |
@@ -194,6 +194,21 @@ All three containers run as a fixed unprivileged user, on a read-only root files
 - **A mistyped path is an error.** Every bind mount sets `create_host_path: false`. Without it Docker would quietly create an empty directory owned by root.
 - **Images are pinned.** The project's image is pinned by commit (`MCP_IMAGE_TAG`), and the proxy's by tag and digest. Dependabot proposes a new proxy image when one is published.
 - **The server stays in a container that the proxy reaches over the bridge network.** Its per-caller rate limit believes the header a CDN sets with the caller's address (`CF-Connecting-IP`) only when the connection comes from a private address, which the proxy's address on that network is. On the host's loopback address uvicorn would trust proxy headers and replace that address first. The header would then be ignored, and the limit would count the machines that relay the requests instead of the callers.
+
+**"No swap" needs one more file on a host that has swap.** The compose files set `memswap_limit` equal to `mem_limit`, which asks Docker to allow no swap. Docker's systemd cgroup driver is the default on a host with cgroup v2, such as Ubuntu 24.04. Under that driver, unless runc has the fix that came in 1.6.0, the setting does not last. runc writes it into the container's cgroup but never tells systemd, and the next `systemctl daemon-reload` puts the swap limit back to unlimited. Package upgrades run one, so it happens without anyone asking. The CPU, memory and process ceilings are handed to systemd and are not affected. On a host with no swap there is nothing to fix until swap is added. On a host with swap, a container at its memory ceiling would be pushed into swap instead of being stopped there. The cure is a systemd drop-in, `/etc/systemd/system/docker-.scope.d/90-no-swap.conf`, followed by one `systemctl daemon-reload`:
+
+```ini
+[Scope]
+MemorySwapMax=0
+```
+
+The file applies to every Docker container on the host, when a container starts and at every reload. That suits the server host, which runs nothing else. On the website's machine it would take swap away from the website's own containers too, so it is not a setup step there. The export job can do without it: each run is a new container, which starts with a swap limit of zero, and only a reload during that run could lift it. The file sets a default, not a ceiling: Docker gives a container with a memory limit and no swap limit as much swap as memory, and that container keeps it until the next reload. So keep `memswap_limit` equal to `mem_limit`. systemd's release notes say a drop-in like this is allowed from version 252 on. This one was measured on 255, which Ubuntu 24.04 has, and on nothing older. To see what is in force, read each running container's limit, then read it again after a `systemctl daemon-reload`. Do the reload only with the file in place: without it, that reload is what lifts the limit. Every line should say `0`:
+
+```bash
+for id in $(docker ps -q --no-trunc); do cat "/sys/fs/cgroup$(systemctl show "docker-$id.scope" -p ControlGroup --value)/memory.swap.max"; done
+```
+
+The upstream report is [opencontainers/cgroups#74](https://github.com/opencontainers/cgroups/issues/74).
 
 ## Setting it up
 
@@ -208,6 +223,7 @@ An outline, with placeholders. It assumes Ubuntu 24.04 on the server host, with 
 5. **The certificate**: a directory holding `origin.pem` and `origin.key`. The proxy, as uid 10002, must be able to read both. Nobody else needs to read the key. The certificate's names must include `MCP_HOSTNAME`. The proxy loads a certificate for another name without complaint and then fails every handshake, with nothing in its log, so check this first if the proxy is up and every connection fails in TLS.
 6. **The settings**: `compose.yaml` and `Caddyfile` in one directory, with a `.env` beside them made from `server/.env.example`. Sign-in needs all three `ATD_AUTH_` values or none: with one or two set, the server refuses to start. The example leaves all three commented out.
 7. **The firewall**: see the rules below.
+8. **If the host has swap, or may be given some later**: the one-file drop-in described under "Container hardening", so that the containers' "no swap" setting holds.
 
 ### On the website's machine
 
@@ -235,6 +251,7 @@ An outline, with placeholders. It assumes Ubuntu 24.04 on the server host, with 
 1. On the website's machine, run `./export.sh` by hand. The receive script's line should say `published`, followed by `push finished`. If what comes back is not a `[receive-export ...]` line, the forced command is not in place: look at the key's line in `authorized_keys` before trying again.
 2. On the server host, `docker compose up -d`. Start it only now. The server reads the season range from the database when it starts, and will not start without a file.
 3. Ask `https://mcp.example.com/healthz`. It should answer 200.
+4. On the server host, if the swap drop-in is in place, run the read-back under "Container hardening". Every line should say `0`.
 
 ## Rules for the operator
 
@@ -257,4 +274,4 @@ The protection runs one way. It keeps a break-in on the server host away from th
 - **CI** lints the scripts with shellcheck, reads both compose files with their example settings, and has the pinned proxy image validate the Caddyfile, started the way the compose file starts it. It runs the receive script's tests a second time under the system's own Python and SQLite, which is what the server host uses.
 - **Before an image is published**, the image workflow starts the server from `server/compose.yaml` and waits for its health check. It then puts the proxy in front and sends real requests to try each rule in the Caddyfile, including that a failed request leaves no caller address in the proxy's log.
 
-No automated test opens an ssh connection between two hosts. The first push by hand is the test of that.
+No automated test opens an ssh connection between two hosts. The first push by hand is the test of that. No automated test reads a swap limit on a real host either. The read-back under "Container hardening" is the test of that.
