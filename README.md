@@ -2,7 +2,15 @@
 
 A free, public, read-only [Model Context Protocol](https://modelcontextprotocol.io) server that answers questions about every NFL touchdown since 1999. It is the data behind [alltouchdowns.com](https://alltouchdowns.com), made available to AI assistants.
 
-> **Status: not deployed yet.** The server, its tests and the eval suite are complete and run locally, and the first eval scores are [below](#scores). The public endpoint and the sign-in tier are still to come.
+> **Status: live.** The server answers at `https://mcp.alltouchdowns.com/mcp` with no sign-in, and at `https://mcp.alltouchdowns.com/auth/mcp` with sign-in and a higher rate limit. The first eval scores are [below](#scores).
+
+Connect Claude Code to it:
+
+```bash
+claude mcp add --transport http alltouchdowns https://mcp.alltouchdowns.com/mcp
+```
+
+In claude.ai, add `https://mcp.alltouchdowns.com/auth/mcp` as a custom connector and sign in.
 
 Ask an assistant connected to it things like:
 
