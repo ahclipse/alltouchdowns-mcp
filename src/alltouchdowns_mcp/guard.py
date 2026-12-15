@@ -23,7 +23,8 @@ from typing import Any
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
-from mcp.types import CallToolResult, TextContent
+from mcp.shared.exceptions import MCPError
+from mcp.types import INVALID_PARAMS, CallToolResult, TextContent
 from pydantic import ValidationError
 
 from alltouchdowns_mcp import ATTRIBUTION, legal, logs
@@ -49,6 +50,14 @@ class ExitGate:
     async def __call__(
         self, ctx: ServerRequestContext[Any, Any], call_next: CallNext
     ) -> HandlerResult:
+        if ctx.method == "prompts/get":
+            # This server has no prompts, so every name asked for is one it does not have.
+            # The SDK raises a plain ValueError for that, which it treats as a crash: the
+            # caller is told "Internal error" and the name they sent is logged in a traceback.
+            # The protocol's answer to an unknown prompt is "Invalid params".
+            if ctx.request_id is None:
+                return None  # sent as a notification, which gets no answer
+            raise MCPError(code=INVALID_PARAMS, message="Unknown prompt")
         if ctx.method != "tools/call":
             return await call_next(ctx)
 

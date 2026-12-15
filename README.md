@@ -156,7 +156,7 @@ What "processed" means here: play descriptions are removed, rows are limited to 
 
 ## Privacy
 
-The server keeps no access log and does not record IP addresses, tokens, user identifiers or anything a caller typed. Its log holds one line per tool call (the tool, whether the caller was signed in, the outcome, the duration) and a count of requests refused by each rate limit. Rate limiting counts requests per caller in memory only; those counts are lost on restart and are never written anywhere.
+The server keeps no access log and does not record IP addresses, tokens, user identifiers or anything a caller typed. Its log holds one line per tool call (the tool, whether the caller was signed in, the outcome, the duration), a count of requests refused by each rate limit, and one line when the server or a library it uses reports a problem. A problem line says where in the code the problem arose and the type of the error. It never carries the error's message or a traceback's text, because a library's messages can repeat what a caller sent. Rate limiting counts requests per caller in memory only; those counts are lost on restart and are never written anywhere.
 
 ## License
 

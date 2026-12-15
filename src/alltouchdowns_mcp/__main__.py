@@ -19,6 +19,10 @@ def server_config(settings: Settings) -> uvicorn.Config:
         # No access log: it would record client addresses, which this project does not keep.
         access_log=False,
         log_level="warning",
+        # No handlers of uvicorn's own, which print a record in full. Its warnings and errors
+        # go the way of every other library's: to the root logger, where logs.py writes them
+        # without their text.
+        log_config=None,
     )
 
 

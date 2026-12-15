@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import socket
+import subprocess
+import sys
+import textwrap
 import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
+import warnings
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from email.message import Message
 from http.client import HTTPConnection
@@ -548,15 +553,242 @@ def test_request_log_says_what_happened_and_nothing_about_who(
 @pytest.fixture
 def production_logging() -> Iterator[None]:
     """Apply the logging set-up of the real entry point, and undo it afterwards."""
+    root = logging.getLogger()
     requests = logging.getLogger("alltouchdowns.requests")
     sdk = logging.getLogger("mcp.server.transport_security")
     before = (requests.handlers[:], requests.level, requests.propagate, sdk.level)
+    # pytest hangs handlers of its own on the root logger for each phase of a test and takes
+    # them off again itself, so only the others are put back.
+    root_before = ([h for h in root.handlers if not _is_pytests(h)], root.level)
+    show_warning = warnings.showwarning
     logs.configure()
     yield
     requests.handlers[:] = before[0]
     requests.setLevel(before[1])
     requests.propagate = before[2]
     sdk.setLevel(before[3])
+    root.handlers[:] = [*root_before[0], *(h for h in root.handlers if _is_pytests(h))]
+    root.setLevel(root_before[1])
+    warnings.showwarning = show_warning
+
+
+def _is_pytests(handler: logging.Handler) -> bool:
+    return type(handler).__module__.startswith("_pytest")
+
+
+@pytest.fixture
+def entry_point(tmp_path: Path) -> Iterator[tuple[str, Callable[[], str]]]:
+    """Run `python -m alltouchdowns_mcp` itself, the command the container runs. Gives its
+    address and a function that stops it and returns everything it wrote, to either stream."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    output = tmp_path / "server.log"
+    with output.open("wb") as log:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "alltouchdowns_mcp"],
+            env=_entry_point_env(port), stdout=log, stderr=subprocess.STDOUT,
+        )  # fmt: skip
+
+    def stop() -> str:
+        process.terminate()
+        process.wait(timeout=10)
+        return output.read_text()
+
+    try:
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=1).read()
+                break
+            except OSError:
+                assert process.poll() is None, f"the server exited: {output.read_text()}"
+                assert time.monotonic() < deadline, "the server did not start"
+                time.sleep(0.05)
+        yield f"http://127.0.0.1:{port}", stop
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+
+
+def _entry_point_env(port: int) -> dict[str, str]:
+    """The environment for a server process of its own: this one's, with the settings of
+    SETTINGS in place of any ATD_ variable that happens to be set here."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith("ATD_")}
+    return env | {"ATD_DB_PATH": str(FIXTURE_DB), "ATD_PORT": str(port), "ATD_RATE_LIMITS": "off",
+                  "ATD_STALE_AFTER_HOURS": str(SETTINGS.stale_after_hours)}  # fmt: skip
+
+
+# What a problem line may hold. `message` only ever comes from this server's own code.
+PROBLEM_FIELDS = {
+    "at", "event", "logger", "level", "where", "message", "error", "trace", "cause",
+    "cause_where", "warning", "times",
+}  # fmt: skip
+
+
+def test_the_real_entry_point_writes_nothing_a_caller_typed(entry_point) -> None:
+    """Everything the process writes is the log. Found in production: the SDK reported a
+    request for a prompt it does not have with a traceback that ended in the name sent."""
+    url, stop = entry_point
+    secret = "Chiefs-hunter2"
+    marked_call = {"name": "find_players", "arguments": {"query": "hunter2"},
+                   "requestState": secret}  # fmt: skip
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "prompts/get", "params": {"name": secret}},
+        {"jsonrpc": "2.0", "method": "prompts/get", "params": {"name": secret}},
+        {"jsonrpc": "2.0", "id": 2, "method": "resources/read",
+         "params": {"uri": f"file:///{secret}"}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+         "params": {"name": secret, "arguments": {"hunter2": "Chiefs"}}},
+        # The SDK refuses this one with a warning, and as a notification with a traceback.
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": marked_call},
+        {"jsonrpc": "2.0", "method": "tools/call", "params": marked_call},
+        {"jsonrpc": "2.0", "method": "notifications/progress",
+         "params": {"progressToken": {"Chiefs": "hunter2"}}},
+        {"jsonrpc": "2.0", "id": 5, "method": secret, "params": {secret: secret}},
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/call",
+         "params": {"name": "get_leaderboard", "arguments": {"season": 2007, "limit": 1}}},
+    ]  # fmt: skip
+    for request in requests:
+        rpc(url, request)
+    http(f"{url}/mcp", data=b'{"Chiefs": "hunter2"', headers=JSON_HEADERS)
+    refused_host = {**JSON_HEADERS, "Host": "chiefs-hunter2.example"}
+    http(f"{url}/mcp", data=json.dumps(LIST_TOOLS).encode(), headers=refused_host)
+
+    output = stop()
+
+    assert "hunter2" not in output and "hiefs" not in output
+    lines = [json.loads(line) for line in output.splitlines()]  # every line is one JSON object
+    calls = [line for line in lines if line["event"] == "tool_call"]
+    problems = [line for line in lines if line["event"] == "problem"]
+    assert [(call["tool"], call["outcome"]) for call in calls] == [
+        ("unknown", "unknown_tool"),
+        ("get_leaderboard", "ok"),
+    ]
+    assert len(calls) + len(problems) == len(lines)
+    for problem in problems:
+        assert set(problem) <= PROBLEM_FIELDS
+        assert "message" not in problem or problem["logger"].startswith("alltouchdowns_mcp.")
+
+
+def at_the_point_of_serving(body: str) -> subprocess.CompletedProcess[str]:
+    """Run `body` in a process of its own, at the moment the real `main()` would start to
+    serve: everything is set up as in production, and no other test has touched a logger."""
+    code = (
+        "import uvicorn\n"
+        "from alltouchdowns_mcp.__main__ import main\n"
+        "def body(server):\n"
+        f"{textwrap.indent(textwrap.dedent(body), '    ')}\n"
+        "uvicorn.Server.run = body\n"
+        "main()\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], env=_entry_point_env(port=8000),
+        capture_output=True, text=True, timeout=30,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    return done
+
+
+def test_every_logger_writes_through_this_servers_two_handlers() -> None:
+    """A logger with a handler of its own would write whatever its library gives it. The SDK
+    and uvicorn each set up logging of their own when a server is built, so this looks once
+    both have. If a new version of either adds a logger here, look at what it prints."""
+    done = at_the_point_of_serving("""
+        import json, logging
+        loggers = {"root": logging.getLogger(), **logging.Logger.manager.loggerDict}
+        print(json.dumps({
+            name: [[type(handler).__name__ for handler in logger.handlers], logger.propagate]
+            for name, logger in loggers.items()
+            if isinstance(logger, logging.Logger) and (logger.handlers or not logger.propagate)
+        } | {
+            "root level": logging.getLogger().level,
+            "last resort": type(logging.lastResort).__name__,
+        }))
+    """)
+
+    assert json.loads(done.stdout) == {
+        "root": [["ProblemLines"], True],
+        "root level": logging.WARNING,
+        "alltouchdowns.requests": [["StreamHandler"], False],
+        # uvicorn switches its access log off by cutting that logger loose with no handler.
+        # A record on it reaches only the handler of last resort.
+        "uvicorn.access": [[], False],
+        "last resort": "ProblemLines",
+    }
+
+
+def test_nothing_python_or_a_library_prints_by_itself_gets_past() -> None:
+    """Each of these is printed in full by Python or by a library unless the set-up in
+    `logs.configure` has taken its place. No request is known to cause any of them."""
+    done = at_the_point_of_serving("""
+        import logging, threading, warnings
+
+        secret = "Chiefs-hunter2"
+        warnings.simplefilter("always")
+        warnings.warn(f"value {secret} did not fit", RuntimeWarning)
+
+        def fail():
+            raise KeyError(secret)
+
+        thread = threading.Thread(target=fail)
+        thread.start()
+        thread.join(timeout=5)
+
+        class Finaliser:
+            def __del__(self):
+                raise ValueError(secret)
+
+        Finaliser()
+
+        logging.getLogger("uvicorn.access").warning("said %s", secret)
+        logging.getLogger("uvicorn.error").error(OSError(48, f"address {secret} in use"))
+        try:
+            raise ValueError(f"Unknown prompt: {secret}")
+        except ValueError:
+            logging.getLogger("mcp.server.runner").exception("handler for %r raised", secret)
+        logging.getLogger("alltouchdowns_mcp.guard").error("tool result withheld (get_game)")
+    """)
+
+    assert "hunter2" not in done.stdout + done.stderr and "hiefs" not in done.stdout + done.stderr
+    assert done.stderr == ""
+    lines = [json.loads(line) for line in done.stdout.splitlines()]
+    assert all(line["event"] == "problem" and set(line) <= PROBLEM_FIELDS for line in lines)
+    assert [
+        (line["logger"], line.get("warning") or line.get("error") or line.get("message"))
+        for line in lines
+    ] == [
+        ("py.warnings", "RuntimeWarning"),
+        ("threading.excepthook", "KeyError"),
+        ("sys.unraisablehook", "ValueError"),
+        ("uvicorn.access", None),
+        ("uvicorn.error", "OSError"),
+        ("mcp.server.runner", "ValueError"),
+        ("alltouchdowns_mcp.guard", "tool result withheld (get_game)"),
+    ]
+
+
+def test_asking_for_a_prompt_is_an_invalid_request_and_not_a_server_fault(
+    base_url: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The server has no prompts, so any name is one it does not have. The SDK treats that as
+    a crash: it answers "Internal error" and logs a traceback with the name in it."""
+    get = {"jsonrpc": "2.0", "id": 1, "method": "prompts/get", "params": {"name": "hunter2"}}
+    notification = {key: value for key, value in get.items() if key != "id"}
+
+    with caplog.at_level(logging.WARNING):
+        _, reply = rpc(base_url, get)
+        _, listed = rpc(base_url, {"jsonrpc": "2.0", "id": 2, "method": "prompts/list"})
+    # Sent with no id it is a notification, which is accepted and never answered. That it
+    # is not reported either is tested on the gate itself: the server handles it after it has
+    # replied, so a log line could arrive later than this test looks.
+    status, nothing = rpc(base_url, notification)
+
+    assert (reply["error"]["code"], reply["error"]["message"]) == (-32602, "Invalid params.")
+    assert listed["result"]["prompts"] == []  # which is why every name is an unknown one
+    assert not caplog.records
+    assert (status, nothing) == (202, {})
 
 
 def test_a_refused_host_or_origin_header_is_not_written_to_the_log(

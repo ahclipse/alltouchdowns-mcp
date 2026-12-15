@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
+from typing import Any
 
-from mcp.types import CallToolResult, TextContent
+import pytest
+from mcp.shared.exceptions import MCPError
+from mcp.types import INVALID_PARAMS, CallToolResult, TextContent
 
 from alltouchdowns_mcp import ATTRIBUTION
-from alltouchdowns_mcp.guard import finalise
+from alltouchdowns_mcp.guard import ExitGate, finalise
 
 
 def success(structured: dict) -> CallToolResult:
@@ -125,3 +129,22 @@ def test_error_carrying_a_banned_term_is_withheld_too() -> None:
     text = text_of(finalise(failure("Error executing tool x: not_found: No Super Bowl here.")))
 
     assert text.startswith("internal_error:") and "Super Bowl" not in text
+
+
+@pytest.mark.anyio
+async def test_a_request_for_a_prompt_never_reaches_the_sdk() -> None:
+    """The SDK would log the name it was asked for. A request is refused as invalid, and a
+    notification, which can be given no answer, is dropped without a word."""
+
+    async def sdk(ctx: Any) -> Any:
+        raise AssertionError("the SDK was asked")
+
+    def asked(request_id: int | None) -> Any:
+        params = {"name": "hunter2"}
+        return SimpleNamespace(method="prompts/get", request_id=request_id, params=params)
+
+    with pytest.raises(MCPError) as refused:
+        await ExitGate()(asked(request_id=7), sdk)
+
+    assert refused.value.code == INVALID_PARAMS and "hunter2" not in str(refused.value)
+    assert await ExitGate()(asked(request_id=None), sdk) is None
