@@ -634,12 +634,19 @@ async def test_final_answer_is_parsed_and_usage_added_up() -> None:
 
 
 @pytest.mark.anyio
-async def test_truncated_and_refused_replies_are_not_answers() -> None:
+async def test_replies_that_did_not_finish_are_not_answers() -> None:
+    whole = json.dumps(
+        {"kind": "number", "number": 3, "items": [], "boolean": None,
+         "not_covered_reason": None, "note": ""}
+    )  # fmt: skip
     cut_off = await trial(_Api(_Reply("max_tokens", _Block("text", text='{"kind":"num'))))
     refused = await trial(_Api(_Reply("refusal")))
+    # Even text that parses is not an answer when the API says the format was never met.
+    unfit = await trial(_Api(_Reply("schema_enforcement_failed", _Block("text", text=whole))))
 
     assert (cut_off.status, cut_off.answer) == ("truncated", None)
     assert (refused.status, refused.answer) == ("refused", None)
+    assert (unfit.status, unfit.answer) == ("format_failed", None)
 
 
 @pytest.mark.anyio
@@ -780,19 +787,22 @@ def summary_of(
     return report.summarise(run_dir)
 
 
-def test_a_reply_cut_off_or_refused_counts_as_wrong(tmp_path: Path) -> None:
+def test_a_reply_that_did_not_finish_counts_as_wrong(tmp_path: Path) -> None:
     """Leaving them out would score a model only on the questions it managed to finish."""
     results = [
         graded("a"),
         graded("b"),
         graded("c", correct=False, status="truncated"),
         graded("d", correct=False, status="refused"),
+        graded("e", correct=False, status="format_failed"),
+        graded("f"),
     ]
 
-    summary = summary_of(tmp_path, results, [], planned=4)
+    summary = summary_of(tmp_path, results, [], planned=6)
 
     assert summary["correct_and_grounded"] == 0.5 and summary["pass_every_trial"] == 0.5
-    assert (summary["truncated"], summary["refused"], summary["trials"]) == (1, 1, 4)
+    assert (summary["truncated"], summary["refused"], summary["format_failed"]) == (1, 1, 1)
+    assert summary["trials"] == 6
     assert summary["valid"]
 
 

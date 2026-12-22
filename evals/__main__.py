@@ -28,7 +28,7 @@ from evals.schema import CASES_DIR, load_cases
 
 ROOT = Path(__file__).parent
 FIXTURE = ROOT.parent / "tests" / "fixtures" / "seasons-2007-2019.db"
-BASELINES = ROOT / "baselines"  # one file per model: baselines/claude-opus-5-5.json
+BASELINES = ROOT / "baselines"  # one file per model: baselines/claude-opus-5-6.json
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -49,7 +49,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("sign-in", help="free check of the API credentials and models")
 
     run = commands.add_parser("run", help="run the suite against a model (costs money)")
-    run.add_argument("--model", required=True, help="e.g. claude-opus-5-5")
+    run.add_argument("--model", required=True, help="e.g. claude-opus-5-6")
     run.add_argument("--out", type=Path, required=True, help="directory for this run's output")
     run.add_argument("--effort", default="medium", help="model effort level (default: medium)")
     run.add_argument("--reps", type=int, default=3, help="trials per case (default: 3)")

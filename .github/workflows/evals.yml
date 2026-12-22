@@ -119,14 +119,16 @@ jobs:
       fail-fast: false
       matrix:
         # Each cap is three times the measured cost of one trial per case, with room on top.
+        # For Opus and Sonnet that was measured on version 5.5, which has the same prices; the
+        # room is wider for them until a run on 5.6 shows how many tokens it uses.
         # Some of that room is used by the runner itself: it stops starting trials once what
         # is spent, plus four trials as dear as the dearest so far, would pass the cap. A run
         # that reaches its cap stops and is reported as invalid, not as a score. Together the
-        # caps come to $16.50, which leaves room for the smoke runs under the workspace's $25
+        # caps come to $20.50, which leaves room for the smoke runs under the workspace's $25
         # monthly limit. That limit is the last stop, whatever runs.
         include:
-          - { model: claude-opus-5-5, cap: "9.50" } # about $7.65 a run
-          - { model: claude-sonnet-5-5, cap: "6.50" } # about $4.90
+          - { model: claude-opus-5-6, cap: "12.00" } # about $7.65 a run on Opus 5.5
+          - { model: claude-sonnet-5-6, cap: "8.00" } # about $4.90 on Sonnet 5.5
           - { model: claude-haiku-5-5, cap: "0.50" } # about $0.30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

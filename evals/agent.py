@@ -47,7 +47,7 @@ NO_TOOLS_RULES = """\
 No tools are available. Answer from what you already know, and give your best guess rather \
 than declining, unless the question is impossible in principle."""
 
-Status = Literal["ok", "truncated", "refused"]
+Status = Literal["ok", "truncated", "refused", "format_failed"]
 
 
 class ModelMismatch(Exception):
@@ -169,6 +169,10 @@ async def run_trial(
         trial.status = "truncated"
     elif trial.stop_reason == "refusal":
         trial.status = "refused"
+    elif trial.stop_reason == "schema_enforcement_failed":
+        # Models after 5.5 can stop this way when a reply never fits ANSWER_SCHEMA. What they
+        # wrote by then is to be thrown away, even if part of it reads like an answer.
+        trial.status = "format_failed"
     else:
         trial.answer = _parse_answer(messages[-1]["content"])
     return trial

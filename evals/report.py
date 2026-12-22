@@ -15,9 +15,12 @@ from pathlib import Path
 from typing import Any
 
 # US dollars per million tokens: (input, output, cache read). Cache writes cost 1.25 x input.
-# From Anthropic's published prices on 2026-11-03. Cost is always derived from the model that
-# actually served a row and the tokens it reported, never assumed.
+# From Anthropic's published prices on 2026-12-22. Opus 5.5 and Sonnet 5.5 are no longer run, but
+# their stored runs are still read. Cost is always derived from the model that actually served a
+# row and the tokens it reported, never assumed.
 PRICES: dict[str, tuple[float, float, float]] = {
+    "claude-opus-5-6": (4.00, 20.00, 0.20),
+    "claude-sonnet-5-6": (2.00, 10.00, 0.10),
     "claude-opus-5-5": (4.00, 20.00, 0.20),
     "claude-sonnet-5-5": (2.00, 10.00, 0.10),
     "claude-haiku-5-5": (0.10, 0.50, 0.01),
@@ -59,8 +62,8 @@ def summarise(run_dir: Path) -> dict[str, Any]:
     manifest = json.loads((run_dir / "manifest.json").read_text())
 
     # Every trial that produced a reply is in every denominator. One that was cut off at the
-    # token limit, or refused, gave no answer and so counts as wrong; leaving those out would
-    # score a model only on the questions it managed to finish.
+    # token limit, refused, or never in the answer format gave no answer and so counts as
+    # wrong; leaving those out would score a model only on the questions it managed to finish.
     answerable = [row for row in rows if row["expect"] == "answer"]
     declines = [row for row in rows if row["expect"] == "decline"]
     said_not_covered = [row for row in rows if row["answer_kind_given"] == "not_covered"]
@@ -86,6 +89,7 @@ def summarise(run_dir: Path) -> dict[str, Any]:
         "trials": len(rows),
         "truncated": sum(row["status"] == "truncated" for row in rows),
         "refused": sum(row["status"] == "refused" for row in rows),
+        "format_failed": sum(row["status"] == "format_failed" for row in rows),
         "errors": len(never_completed),
         "error_attempts": len(errors),
         # A run is only a measurement if nearly every planned trial was graded.
@@ -191,8 +195,9 @@ def markdown(summary: dict[str, Any]) -> str:
         f"| Tokens: input / output / read from cache / written to cache | "
         f"{summary['input_tokens']:,} / {summary['output_tokens']:,} / "
         f"{summary['cache_read_tokens']:,} / {summary['cache_write_tokens']:,} |",
-        f"| Cut off at the token limit / refused (both count as wrong) | "
-        f"{summary['truncated']} / {summary['refused']} |",
+        f"| Cut off at the token limit / refused / never in the answer format "
+        f"(all count as wrong) | {summary['truncated']} / {summary['refused']} / "
+        f"{summary['format_failed']} |",
         f"| Trials never completed (failed attempts in all) | {summary['errors']} "
         f"({summary['error_attempts']}) |",
         f"| Banned terms written by the model | {summary['banned_terms_from_model']} |",
