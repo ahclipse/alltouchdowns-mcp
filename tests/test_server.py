@@ -232,6 +232,7 @@ async def test_exit_gate_refuses_a_result_it_does_not_recognise() -> None:
 
     class Context:
         method = "tools/call"
+        request_id = 1
         params: ClassVar[dict] = {"name": "get_game", "arguments": {}}
 
     async def unexpected_shape(ctx: object) -> dict:

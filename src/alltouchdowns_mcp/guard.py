@@ -58,7 +58,9 @@ class ExitGate:
             if ctx.request_id is None:
                 return None  # sent as a notification, which gets no answer
             raise MCPError(code=INVALID_PARAMS, message="Unknown prompt")
-        if ctx.method != "tools/call":
+        if ctx.method != "tools/call" or ctx.request_id is None:
+            # A tool call sent as a notification runs no tool and gets no answer: the SDK
+            # drops it. So there is nothing to refuse, and no call to write a log line for.
             return await call_next(ctx)
 
         started = time.perf_counter()

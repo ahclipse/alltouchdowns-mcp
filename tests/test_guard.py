@@ -10,7 +10,7 @@ import pytest
 from mcp.shared.exceptions import MCPError
 from mcp.types import INVALID_PARAMS, CallToolResult, TextContent
 
-from alltouchdowns_mcp import ATTRIBUTION
+from alltouchdowns_mcp import ATTRIBUTION, logs
 from alltouchdowns_mcp.guard import ExitGate, finalise
 
 
@@ -148,3 +148,33 @@ async def test_a_request_for_a_prompt_never_reaches_the_sdk() -> None:
 
     assert refused.value.code == INVALID_PARAMS and "hunter2" not in str(refused.value)
     assert await ExitGate()(asked(request_id=None), sdk) is None
+
+
+@pytest.mark.anyio
+async def test_a_tool_call_sent_as_a_notification_is_not_refused_or_logged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A notification runs no tool and is given no answer, so the log must not say a call was
+    made. Found in review: one with an argument the tool does not have left a line."""
+    lines: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(logs, "record", lambda event, **fields: lines.append((event, fields)))
+    gate = ExitGate()
+    gate.arguments = {"get_game": frozenset({"game_id"})}
+
+    async def sdk(ctx: Any) -> Any:
+        return None  # what the SDK does with a request method that arrives without an id
+
+    def sent(request_id: int | None) -> Any:
+        params = {"name": "get_game", "arguments": {"hunter2": 1}}
+        return SimpleNamespace(method="tools/call", request_id=request_id, params=params)
+
+    assert await gate(sent(request_id=None), sdk) is None
+    assert lines == []
+
+    # The same call sent as a request is refused, and that refusal is a line.
+    refused = await gate(sent(request_id=7), sdk)
+
+    assert isinstance(refused, CallToolResult) and refused.is_error
+    assert [(event, fields["outcome"]) for event, fields in lines] == [
+        ("tool_call", "invalid_argument")
+    ]

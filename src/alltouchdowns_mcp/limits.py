@@ -137,9 +137,11 @@ def _token_was_refused(scope: Scope) -> bool:
 
 
 async def too_many_requests(send: Send, wait_seconds: float) -> None:
-    retry_after = str(max(1, math.ceil(wait_seconds)))
+    seconds = max(1, math.ceil(wait_seconds))
+    retry_after = str(seconds)
+    unit = "second" if seconds == 1 else "seconds"
     body = json.dumps(
-        {"error": "rate_limited", "message": f"Too many requests. Retry in {retry_after} seconds."}
+        {"error": "rate_limited", "message": f"Too many requests. Retry in {seconds} {unit}."}
     ).encode()
     await send(
         {

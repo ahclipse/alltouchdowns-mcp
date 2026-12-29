@@ -178,6 +178,22 @@ async def test_retry_after_is_whole_seconds_and_never_zero(wait: float, header: 
     assert dict(sent[0]["headers"])[b"retry-after"] == header.encode()
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("wait", "sentence"),
+    [(0.02, "Retry in 1 second."), (1.2, "Retry in 2 seconds."), (59.5, "Retry in 60 seconds.")],
+)
+async def test_the_refusal_says_one_second_not_one_seconds(wait: float, sentence: str) -> None:
+    sent: list[Message] = []
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    await too_many_requests(send, wait)
+
+    assert json.loads(sent[1]["body"])["message"] == f"Too many requests. {sentence}"
+
+
 def test_refusals_are_reported_as_a_count_not_a_line_each(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:

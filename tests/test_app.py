@@ -644,6 +644,9 @@ def test_the_real_entry_point_writes_nothing_a_caller_typed(entry_point) -> None
         # The SDK refuses this one with a warning, and as a notification with a traceback.
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": marked_call},
         {"jsonrpc": "2.0", "method": "tools/call", "params": marked_call},
+        # Sent with no id, a call runs no tool, so even a refused argument leaves no line.
+        {"jsonrpc": "2.0", "method": "tools/call",
+         "params": {"name": "find_players", "arguments": {"hunter2": "Chiefs"}}},
         {"jsonrpc": "2.0", "method": "notifications/progress",
          "params": {"progressToken": {"Chiefs": "hunter2"}}},
         {"jsonrpc": "2.0", "id": 5, "method": secret, "params": {secret: secret}},
